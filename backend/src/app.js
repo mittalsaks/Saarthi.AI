@@ -11,6 +11,7 @@ const udhaarRoutes = require('./routes/udhaarRoutes');
 const alertRoutes = require('./routes/alertRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const systemHealthRoutes = require('./routes/systemHealthRoutes');
+const askRoutes = require('./routes/askRoutes');
 const { requireAuth } = require('./middleware/requireAuth');
 const { scopeToTenant } = require('./middleware/tenantScope');
 const { generalLimiter } = require('./middleware/rateLimiters');
@@ -76,6 +77,7 @@ function createApp() {
   app.use('/api/alerts', alertRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/system-health', systemHealthRoutes);
+  app.use('/api/ask', askRoutes);
 
   // Minimal protected route used to prove tenant isolation end-to-end
   // over the real HTTP API (see tests/tenantIsolation.test.js). It

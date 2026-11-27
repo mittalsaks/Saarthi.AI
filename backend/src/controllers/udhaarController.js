@@ -8,6 +8,7 @@ const geminiService = require('../services/geminiService');
 const smsService = require('../services/smsService');
 const emailService = require('../services/emailService');
 const udhaarAutomationService = require('../services/udhaarAutomationService');
+const ragService = require('../services/ragService');
 
 /**
  * POST /api/udhaar/customers
@@ -126,6 +127,9 @@ async function addTransaction(req, res) {
       note: note ? String(note).trim().slice(0, 200) : '',
       date: date ? new Date(date) : new Date(),
     });
+
+    // RAG index (best-effort, never blocks or fails the request).
+    ragService.indexUdhaarTransactionAsync(req.tenantId, transaction, customer.name);
 
     const allTransactions = await Transactions.find({ customerId: customer._id });
     const serialized = udhaarService.serializeCustomer(customer, allTransactions);
@@ -304,6 +308,8 @@ async function removeCustomer(req, res) {
 
     const result = await Customers.findByIdAndDelete(req.params.id);
     if (!result) return res.status(404).json({ error: 'Customer not found' });
+
+    ragService.removeCustomerChunksAsync(req.tenantId, result._id);
 
     // deleteMany, not deleteOne - a customer can have many transactions
     // and every one of them needs to go with them.

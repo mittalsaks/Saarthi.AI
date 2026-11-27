@@ -1,0 +1,23 @@
+[
+  {
+    "skip": true,
+    "note": "TEMPLATE - delete 'skip' and replace each item with a question whose correct answer you know from YOUR OWN data.",
+    "question": "Ramesh ka kitna udhaar baaki hai?",
+    "mustInclude": ["1250"]
+  },
+  {
+    "skip": true,
+    "question": "Is mahine total sales kitni hui?",
+    "mustInclude": ["45000"]
+  },
+  {
+    "skip": true,
+    "question": "Kaun si cheezein stock mein kam hain?",
+    "mustInclude": ["sugar"]
+  },
+  {
+    "skip": true,
+    "question": "How much did I spend on rent in October?",
+    "mustInclude": ["8000"]
+  }
+]

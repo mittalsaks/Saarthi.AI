@@ -5,6 +5,7 @@ const { scopeToTenant } = require('../middleware/tenantScope');
 const statsService = require('../services/statsService');
 const geminiService = require('../services/geminiService');
 const { validateQuickAddResult } = require('../services/validateQuickAdd');
+const ragService = require('../services/ragService');
 
 const VALID_TYPES = ['sale', 'expense'];
 
@@ -35,6 +36,9 @@ async function create(req, res) {
       date: date ? new Date(date) : new Date(),
       source: 'manual',
     });
+
+    // RAG index (best-effort, never blocks or fails the request).
+    ragService.indexEntryAsync(req.tenantId, entry);
 
     return res.status(201).json({ entry });
   } catch (err) {
@@ -89,6 +93,9 @@ async function quickAdd(req, res) {
       source: 'quick-add',
       rawText: text.trim().slice(0, 500),
     });
+
+    // RAG index (best-effort, never blocks or fails the request).
+    ragService.indexEntryAsync(req.tenantId, entry);
 
     return res.status(201).json({ entry });
   } catch (err) {
@@ -271,6 +278,7 @@ async function remove(req, res) {
     if (!deleted) {
       return res.status(404).json({ error: 'Entry not found' });
     }
+    ragService.removeChunkAsync(req.tenantId, 'entry', deleted._id);
     return res.status(200).json({ message: 'Entry deleted', id: req.params.id });
   } catch (err) {
     console.error('delete entry error:', err);

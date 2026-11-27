@@ -8,6 +8,7 @@ import Udhaar from './pages/Udhaar.jsx';
 import Alerts from './pages/Alerts.jsx';
 import Reports from './pages/Reports.jsx';
 import SystemHealth from './pages/SystemHealth.jsx';
+import Ask from './pages/Ask.jsx';
 
 // Real page content is built part-by-part:
 //   Landing       -> Part 3
@@ -31,6 +32,7 @@ export default function App() {
       <Route path="/alerts" element={<Alerts />} />
       <Route path="/reports" element={<Reports />} />
       <Route path="/system-health" element={<SystemHealth />} />
+      <Route path="/ask" element={<Ask />} />
     </Routes>
   );
 }

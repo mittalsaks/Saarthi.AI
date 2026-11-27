@@ -8,6 +8,9 @@
  * once via the Gmail send scope) and exchange it for a short-lived
  * access token on every send via google-auth-library's OAuth2Client.
  *
+ * If RESEND_API_KEY is set, sendEmail uses Resend instead (see sendViaResend);
+ * the Gmail path above is kept as the fallback.
+ *
  * GOLDEN RULE: like smsService, this module never throws into the
  * caller for delivery failures (bad token, Gmail API error, network
  * issue) - it always resolves to { success, error }.
@@ -325,6 +328,58 @@ function buildMimeMessage({ from, to, subject, body, html }) {
   return `${headers.join('\r\n')}\r\n\r\n${parts}`;
 }
 
+/** Picks the branded HTML template for a given templateData.type (or null for plain text). */
+function buildHtml(templateData, body) {
+  if (!templateData) return null;
+  if (templateData.type === 'otp') return renderOtpEmailHtml(templateData);
+  if (templateData.type === 'reset') return renderPasswordResetEmailHtml(templateData);
+  if (templateData.type === 'digest') return renderDailyDigestEmailHtml(templateData);
+  // payment_confirmation and the default udhaar reminder share one template.
+  return renderReminderEmailHtml({ ...templateData, message: body });
+}
+
+/**
+ * Sends through Resend's HTTPS API (plain fetch, no SDK/package needed).
+ * Env vars:
+ *   RESEND_API_KEY     - required to use Resend (starts with "re_")
+ *   RESEND_FROM_EMAIL  - e.g. "Saarthi.ai <noreply@yourdomain.com>" (must be on a
+ *                        domain verified in Resend). Defaults to Resend's test
+ *                        sender, which can ONLY deliver to your own Resend
+ *                        account email.
+ * Like everything in this file it never throws: it resolves to { success, error }.
+ */
+async function sendViaResend({ to, subject, body, html }) {
+  const from = process.env.RESEND_FROM_EMAIL || 'Saarthi.ai <onboarding@resend.dev>';
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject,
+        text: body,
+        ...(html ? { html } : {}),
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data?.message || `Resend API error ${res.status}`;
+      console.error('sendEmail (resend) error:', res.status, detail);
+      return { success: false, error: `Could not send email: ${detail}` };
+    }
+    return { success: true, messageId: data?.id || null };
+  } catch (err) {
+    console.error('sendEmail (resend) error:', err.message);
+    return { success: false, error: `Could not send email: ${err.message}` };
+  }
+}
+
 /**
  * Sends an udhaar reminder email. `body` is the plain-text message
  * (also used for SMS by the caller); when `templateData` is passed, a
@@ -336,13 +391,25 @@ function buildMimeMessage({ from, to, subject, body, html }) {
  * @returns {Promise<{success: boolean, error?: string, messageId?: string}>}
  */
 async function sendEmail(to, subject, body, templateData) {
+  if (!to || !String(to).trim()) {
+    return { success: false, error: 'No email address on file' };
+  }
+
+  // Preferred provider: Resend (just an API key, no OAuth). If RESEND_API_KEY
+  // is not set, the original Gmail API path below is used unchanged.
+  if (process.env.RESEND_API_KEY) {
+    return sendViaResend({
+      to: String(to).trim(),
+      subject,
+      body,
+      html: buildHtml(templateData, body),
+    });
+  }
+
   const senderEmail = process.env.GMAIL_SENDER_EMAIL;
 
   if (!senderEmail) {
     return { success: false, error: 'Email is not configured (missing GMAIL_SENDER_EMAIL)' };
-  }
-  if (!to || !String(to).trim()) {
-    return { success: false, error: 'No email address on file' };
   }
 
   const oAuth2Client = getOAuth2Client();
@@ -360,14 +427,7 @@ async function sendEmail(to, subject, body, templateData) {
 
     const gmail = google.gmail({ version: 'v1', auth: oAuth2Client });
 
-    let html = null;
-    if (templateData) {
-      if (templateData.type === 'otp') html = renderOtpEmailHtml(templateData);
-      else if (templateData.type === 'reset') html = renderPasswordResetEmailHtml(templateData);
-      else if (templateData.type === 'digest') html = renderDailyDigestEmailHtml(templateData);
-      else if (templateData.type === 'payment_confirmation') html = renderReminderEmailHtml({ ...templateData, message: body });
-      else html = renderReminderEmailHtml({ ...templateData, message: body });
-    }
+    const html = buildHtml(templateData, body);
 
     const raw = toBase64Url(
       buildMimeMessage({ from: senderEmail, to: String(to).trim(), subject, body, html })
