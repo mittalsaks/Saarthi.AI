@@ -1,6 +1,6 @@
 # System Design Write-Up
 
-> The four things this project actually had to get right: **an AI that guesses but never decides**, **tenant isolation that can't be bypassed by accident**, **alerts that are honest, not noisy**, and **a credit ledger that can never silently drift from reality**.
+> The five things this project actually had to get right: **an AI that guesses but never decides**, **tenant isolation that can't be bypassed by accident**, **alerts that are honest, not noisy**, **a credit ledger that can never silently drift from reality**, and **an assistant whose answers come from the shop's own records, not the model's imagination**.
 
 This is the "why it's built this way" companion to [`README.md`](./README.md) (full API/schema reference lives there). Each section below is a one-line summary + the reasoning — click **▶ Show diagram** to expand the visual for that piece.
 
@@ -9,6 +9,7 @@ This is the "why it's built this way" companion to [`README.md`](./README.md) (f
 - [2. Multi-Tenant Isolation](#2-multi-tenant-isolation)
 - [3. Alert Automation](#3-alert-automation)
 - [4. Udhaar Ledger Integrity](#4-udhaar-ledger-integrity)
+- [5. Ask Saarthi: RAG with Grounded Numbers](#5-ask-saarthi-rag-with-grounded-numbers)
 - [Trade-offs, called out on purpose](#trade-offs-called-out-on-purpose)
 
 ---
@@ -128,7 +129,7 @@ flowchart LR
     C --> D["✅ Balance shown —<br/>never stored, always fresh"]:::ok
     C --> E{"Owner asks for<br/>a reminder?"}:::s
     E -- Yes --> F["🤖 Gemini phrases a<br/>WhatsApp-style message<br/>from the computed balance"]:::ai
-    F --> G["📩 Sent via TextBee SMS<br/>or Gmail API email"]:::ok
+    F --> G["📩 Sent via TextBee SMS<br/>or Resend email"]:::ok
 ```
 
 </details>
@@ -141,6 +142,49 @@ flowchart LR
 
 ---
 
+## 5. Ask Saarthi: RAG with Grounded Numbers
+
+**In one line:** the question is embedded, only *that shop's* most relevant records are retrieved, and Gemini answers from them - but every total, balance or stock figure in the reply comes from a tool call into the same plain-JS services the dashboard uses, never from the model.
+
+<details>
+<summary>▶ Show diagram</summary>
+
+```mermaid
+flowchart TD
+    classDef s fill:#0f172a,stroke:#a78bfa,color:#e2e8f0
+    classDef ai fill:#0f172a,stroke:#f472b6,color:#e2e8f0
+    classDef db fill:#0f172a,stroke:#34d399,color:#e2e8f0
+    classDef r fill:#065f46,stroke:#10b981,color:#fff
+    classDef w fill:#0f172a,stroke:#fbbf24,color:#e2e8f0
+
+    subgraph WRITE ["Write path (on every save)"]
+        direction LR
+        W1["💾 Entry / UdhaarTransaction saved"]:::w --> W2["🧬 Embed a short text version<br/>(fire-and-forget)"]:::ai --> W3[("🗄️ LedgerChunk<br/>tenantId + vector")]:::db
+    end
+
+    subgraph READ ["Read path (POST /api/ask)"]
+        direction TB
+        Q["💬 Question + JWT"]:::s --> E["🧬 Embed question"]:::ai
+        E --> V["🔎 $vectorSearch filtered by tenantId<br/>(fallback: in-app cosine)"]:::db
+        V --> G["🤖 Gemini + records + 3 tools"]:::ai
+        G -- "needs a number" --> T["🧮 get_udhaar_balances<br/>get_sales_expense_totals<br/>get_stock_status"]:::s
+        T --> G
+        G --> A["✅ Answer + records used"]:::r
+    end
+```
+
+</details>
+
+**Why this shape:**
+- **Retrieval answers "which records?", not "what's the total?"** - an LLM is unreliable at arithmetic over a list of rows, so a question like *"total udhaar?"* never relies on the retrieved text. Gemini is given three tools (`get_udhaar_balances`, `get_sales_expense_totals`, `get_stock_status`) that call `udhaarService`, `statsService` and `stockService` - the exact functions behind the dashboard - and is instructed to quote their results rather than compute anything itself. This is the golden rule extended to a chat interface.
+- **Tenant isolation is enforced at every layer** - `tenantId` is taken from the verified JWT, the `$vectorSearch` carries it as a filter, the fallback and every tool go through `scopeToTenant()`, and `LedgerChunk` rows are tenant-scoped like every other collection. One shop's records can never become another shop's context.
+- **`LedgerChunk` is a derived index, not a second source of truth** - the real `Entry` / `UdhaarTransaction` rows are never modified by RAG. Chunks are written *after* the real record is saved, fire-and-forget, so an embedding hiccup can never fail or slow down "add entry". Deleting a record (or a customer) removes its chunks.
+- **Records are untrusted input** - entry descriptions are free text typed by users, so the prompt treats the retrieved block as data and tells the model to ignore any instruction inside it. Tool arguments are validated too (strict `YYYY-MM-DD`, max 366-day range, regex-escaped customer names).
+- **Degrades instead of dying** - if the Atlas vector index doesn't exist yet, retrieval falls back to cosine similarity over the shop's newest chunks; if embedding fails entirely, the tools still answer number questions. The UI shows "Records used" under each answer so the owner can verify it.
+- **Measured, not assumed** - `backend/eval/questions.json` + `npm run eval` run real questions against the live API and report how many answers contain the expected facts.
+
+---
+
 ## Trade-offs, called out on purpose
 
 | Decision | What was chosen | What was traded off |
@@ -150,3 +194,6 @@ flowchart LR
 | Alert dedup | One alert per `(tenant, type, day)` | A metric can drop further later in the same day without a second alert — deliberately trades noise for signal |
 | Udhaar balance | Always recomputed, never cached | Slightly more read-time computation as a customer's transaction history grows, in exchange for a balance that can never drift |
 | Cron concurrency | Sequential per tenant, not parallel | Slower on a large tenant base; simple and safe at this app's current scale, with an obvious place to parallelize later |
+| RAG indexing | Embeddings written asynchronously after the real record is saved | A brand-new entry is searchable a moment later than it's saved; number questions are unaffected because tools read the database directly |
+| RAG fallback search | Cosine over a shop's newest 1,500 chunks when the Atlas index is missing | Very old records can be missed until the vector index exists; a deliberate trade for working with zero setup |
+| Email provider | Resend when `RESEND_API_KEY` is set, Gmail API as fallback | Resend only delivers to arbitrary recipients from a verified domain; until then it can only email the account owner |
