@@ -6,10 +6,10 @@ import { api } from '../lib/api';
 import AppHeader from '../components/layout/AppHeader';
 
 const SUGGESTIONS = [
-  'Total udhaar kitna baaki hai?',
-  'Is hafte sales kitni hui?',
-  'Kaun si cheezein stock mein kam hain?',
-  'Last month sabse zyada kharcha kis category mein hua?',
+  'How much total udhaar is pending?',
+  'How much were sales this week?',
+  'Which items are low on stock?',
+  'Which category had the highest expense last month?',
 ];
 
 export default function Ask() {
@@ -143,7 +143,7 @@ export default function Ask() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               maxLength={500}
-              placeholder={t('ask.placeholder', 'Apna sawaal likhiye...')}
+              placeholder="Type your question..."
               className="flex-1 rounded-lg border border-surface-500 px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
             />
             <button
