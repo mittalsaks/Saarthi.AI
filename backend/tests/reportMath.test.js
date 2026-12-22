@@ -112,9 +112,9 @@ describe('reportService (pure math)', () => {
         '2026-06-01'
       );
       const csv = toCSV(report);
-      expect(csv).toContain('Saarthi.ai Report');
-      expect(csv).toContain('Total Sales,500');
-      expect(csv).toContain('grocery,500,1');
+      expect(csv).toContain('Saarthi.ai — Business Report');
+      expect(csv).toContain('Total Sales,₹500.00');
+      expect(csv).toContain('grocery,₹500.00,1');
       expect(csv.split('\n').length).toBeGreaterThan(5);
     });
   });

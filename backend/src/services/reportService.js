@@ -178,6 +178,25 @@ function toCSV(report) {
   return lines.join('\n');
 }
 
+/**
+ * Turns a report object into a flat, single-table, Power-BI-ready CSV string.
+ * Columns: date,type,category,amount,description
+ * Single header row, only data rows, plain 2-decimal numbers for amount (no currency symbols/separators).
+ */
+function toFlatEntriesCSV(report) {
+  const lines = ['date,type,category,amount,description'];
+  for (const e of (report && report.entries) || []) {
+    lines.push([
+      e.date,
+      e.type,
+      escapeCsvField(e.category),
+      Number(e.amount || 0).toFixed(2),
+      escapeCsvField(e.description),
+    ].join(','));
+  }
+  return lines.join('\n');
+}
+
 module.exports = {
   MAX_RANGE_DAYS,
   isValidDateStr,
@@ -186,4 +205,5 @@ module.exports = {
   getDateRangeReport,
   escapeCsvField,
   toCSV,
+  toFlatEntriesCSV,
 };

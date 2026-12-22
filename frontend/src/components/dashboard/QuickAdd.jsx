@@ -19,7 +19,7 @@ function pickSupportedMimeType() {
   }
   return CANDIDATE_MIME_TYPES.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 }
-
+// convert audio to text so that it send result to backend in json format
 function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

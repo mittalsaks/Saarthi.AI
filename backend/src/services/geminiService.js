@@ -1,11 +1,15 @@
 /**
- * Thin wrapper around the Gemini REST API.
+ * Thin wrapper around the Groq REST API (OpenAI-compatible).
+ *
+ * NOTE: This file keeps its old name (geminiService) and the old function
+ * names (callGemini, callGeminiMultimodal) so that no other file in the
+ * project needs to change. Internally everything now runs on Groq.
  *
  * GOLDEN RULE (see master plan): the AI never calculates numbers.
- * - quick-add: Gemini only turns free text into a structured guess
+ * - quick-add: the AI only turns free text into a structured guess
  *   (type/amount/category/description). The caller (entryController)
  *   validates every field before anything touches the database.
- * - greeting: Gemini is only ever given numbers that backend JS has
+ * - greeting: the AI is only ever given numbers that backend JS has
  *   already computed (statsService) and asked to phrase them in 1-2
  *   sentences. It cannot introduce a number that wasn't handed to it
  *   in the prompt.
@@ -13,83 +17,166 @@
 
 const cache = require('../utils/cache');
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_AUDIO_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
+
+// Models can be changed from Render -> Environment without touching code.
+const GROQ_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-20b';
+const GROQ_VISION_MODEL = process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b';
+const GROQ_AUDIO_MODEL = process.env.GROQ_AUDIO_MODEL || 'whisper-large-v3';
+
+function getGroqKey() {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) {
+    throw new Error('GROQ_API_KEY is not set');
+  }
+  return apiKey;
+}
 
 /**
- * Low-level call to Gemini's generateContent endpoint.
- * Throws on missing API key, network failure, or an empty/blocked
- * response - callers decide how to degrade (e.g. quick-add tells the
- * user to use the manual form; greeting falls back to a canned line).
+ * Some models wrap their reasoning in <think>...</think> tags.
+ * Remove that so only the real answer is returned.
+ */
+function removeThinking(text) {
+  return String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+/**
+ * Shared low-level call to Groq's chat completions endpoint.
+ * Throws on missing API key, network failure, non-200 status, or an
+ * empty response - callers decide how to degrade (e.g. quick-add tells
+ * the user to use the manual form; greeting falls back to a canned line).
+ */
+async function groqChat({ model, messages, temperature, extra = {} }) {
+  const res = await fetch(GROQ_CHAT_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${getGroqKey()}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature,
+      max_completion_tokens: 1500,
+      ...extra,
+    }),
+  });
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Groq API error ${res.status}: ${detail.slice(0, 300)}`);
+  }
+
+  const data = await res.json();
+  const text = removeThinking(data?.choices?.[0]?.message?.content);
+
+  if (!text) {
+    throw new Error('Groq returned an empty response');
+  }
+
+  return text;
+}
+
+/**
+ * Low-level text call (name kept as callGemini for compatibility).
  */
 async function callGemini(prompt, { temperature = 0.4 } = {}) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not set');
-  }
+  return groqChat({
+    model: GROQ_MODEL,
+    messages: [{ role: 'user', content: prompt }],
+    temperature,
+    extra: { reasoning_effort: 'low' },
+  });
+}
 
-  const res = await fetch(GEMINI_URL, {
+const AUDIO_EXT = {
+  'audio/webm': 'webm',
+  'audio/ogg': 'ogg',
+  'audio/mp4': 'mp4',
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/m4a': 'm4a',
+  'audio/x-m4a': 'm4a',
+};
+
+/**
+ * Speech-to-text using Groq's Whisper endpoint.
+ * Takes base64 audio and returns the transcribed text.
+ */
+async function transcribeAudio(base64Audio, mimeType) {
+  const cleanMime = String(mimeType || 'audio/webm').split(';')[0].trim();
+  const ext = AUDIO_EXT[cleanMime] || 'webm';
+
+  const form = new FormData();
+  form.append(
+    'file',
+    new Blob([Buffer.from(base64Audio, 'base64')], { type: cleanMime }),
+    `voice.${ext}`
+  );
+  form.append('model', GROQ_AUDIO_MODEL);
+
+  const res = await fetch(GROQ_AUDIO_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature, maxOutputTokens: 300 },
-    }),
+    headers: { Authorization: `Bearer ${getGroqKey()}` },
+    body: form,
   });
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
-    throw new Error(`Gemini API error ${res.status}: ${detail.slice(0, 300)}`);
+    throw new Error(`Groq transcription error ${res.status}: ${detail.slice(0, 300)}`);
   }
 
   const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '';
-
-  if (!text.trim()) {
-    throw new Error('Gemini returned an empty response');
-  }
-
-  return text.trim();
+  return (data.text || '').trim();
 }
 
 /**
- * Low-level multimodal call to Gemini's generateContent endpoint, for
- * requests that include non-text parts (e.g. inline audio). Mirrors
- * callGemini() above but accepts a pre-built `parts` array instead of
- * a single text prompt.
+ * Low-level multimodal call (name kept as callGeminiMultimodal for
+ * compatibility). Accepts the same Gemini-style `parts` array and
+ * converts it:
+ *  - { text }                 -> text
+ *  - { inline_data } (image)  -> image_url, sent to the vision model
+ *  - { inline_data } (audio)  -> transcribed with Whisper, then sent as text
  */
 async function callGeminiMultimodal(parts, { temperature = 0.2 } = {}) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not set');
+  const content = [];
+  let hasImage = false;
+
+  for (const part of parts) {
+    if (part.text) {
+      content.push({ type: 'text', text: part.text });
+    } else if (part.inline_data) {
+      const { mime_type: mime, data } = part.inline_data;
+
+      if (String(mime).startsWith('audio/')) {
+        const transcript = await transcribeAudio(data, mime);
+        content.push({
+          type: 'text',
+          text: `Transcript of the voice note: "${transcript}"`,
+        });
+      } else {
+        hasImage = true;
+        content.push({
+          type: 'image_url',
+          image_url: { url: `data:${mime};base64,${data}` },
+        });
+      }
+    }
   }
 
-  const res = await fetch(GEMINI_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts }],
-      generationConfig: { temperature, maxOutputTokens: 300 },
-    }),
+  return groqChat({
+    model: hasImage ? GROQ_VISION_MODEL : GROQ_MODEL,
+    messages: [{ role: 'user', content }],
+    temperature,
+    extra: hasImage ? {} : { reasoning_effort: 'low' },
   });
-
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(`Gemini API error ${res.status}: ${detail.slice(0, 300)}`);
-  }
-
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '';
-
-  if (!text.trim()) {
-    throw new Error('Gemini returned an empty response');
-  }
-
-  return text.trim();
 }
 
 /**
- * Strips ```json ... ``` / ``` ... ``` fences Gemini sometimes wraps
+ * Strips ```json ... ``` / ``` ... ``` fences the AI sometimes wraps
  * JSON in, despite being asked not to.
  */
 function stripCodeFences(text) {
@@ -109,9 +196,9 @@ function stripCodeFences(text) {
  */
 async function parseEntryFromText(text, languagePref = 'English') {
   const today = (() => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-})();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
 
   const prompt = `You are a data extraction assistant for a small Indian shop's
 bookkeeping app. The owner typed a short
@@ -153,14 +240,13 @@ Output ONLY the JSON object.`;
 }
 
 /**
- * Voice counterpart to parseEntryFromText(). Sends the raw audio clip
- * straight to Gemini's multimodal input (no separate transcription
- * step) and asks it to both transcribe and extract the entry in one
- * shot. Returns the RAW parsed object (now including a `transcript`
- * key) - same golden rule as the text path: this function does not
- * touch Mongo and does not decide what's valid. The caller
- * (entryController) validates every field via validateQuickAdd.js
- * before anything reaches the database.
+ * Voice counterpart to parseEntryFromText(). The audio clip is first
+ * transcribed (Whisper, inside callGeminiMultimodal) and the transcript
+ * is then used to extract the entry. Returns the RAW parsed object (now
+ * including a `transcript` key) - same golden rule as the text path:
+ * this function does not touch Mongo and does not decide what's valid.
+ * The caller (entryController) validates every field via
+ * validateQuickAdd.js before anything reaches the database.
  */
 async function parseEntryFromAudio(base64Audio, mimeType, languagePref = 'English') {
   const today = new Date().toISOString().slice(0, 10);
@@ -209,16 +295,17 @@ Output ONLY the JSON object.`;
 
   return parsed;
 }
+
 /**
  * Image counterpart to parseEntryFromText()/parseEntryFromAudio().
- * Sends a photo (receipt/bill/handwritten khata page) straight to
- * Gemini's multimodal input and asks it to read whatever text/numbers
- * are visible and extract ONE sale or expense from it. Returns the RAW
- * parsed object (now including a `readText` key, the OCR-style best
- * guess of what's written) - same golden rule as the other quick-add
- * paths: this function does not touch Mongo and does not decide what's
- * valid. The caller (entryController) validates every field via
- * validateQuickAdd.js before anything reaches the database.
+ * Sends a photo (receipt/bill/handwritten khata page) to the vision
+ * model and asks it to read whatever text/numbers are visible and
+ * extract ONE sale or expense from it. Returns the RAW parsed object
+ * (now including a `readText` key, the OCR-style best guess of what's
+ * written) - same golden rule as the other quick-add paths: this
+ * function does not touch Mongo and does not decide what's valid. The
+ * caller (entryController) validates every field via validateQuickAdd.js
+ * before anything reaches the database.
  */
 async function parseEntryFromImage(base64Image, mimeType, languagePref = 'English') {
   const today = new Date().toISOString().slice(0, 10);
@@ -271,10 +358,11 @@ Output ONLY the JSON object.`;
 
   return parsed;
 }
+
 /**
  * Generates a 1-2 sentence greeting narrating numbers the backend
  * already computed. `stats` must be plain already-correct numbers -
- * this function only asks Gemini to phrase them, never to compute
+ * this function only asks the AI to phrase them, never to compute
  * them. Cached per-tenant per-day for ~30 min so repeated dashboard
  * loads don't re-call the API.
  */
@@ -331,7 +419,7 @@ function describeChange(pct) {
 /**
  * Generates a 3-5 sentence "AI Business Summary" narrating numbers the
  * backend already computed (analyticsService.getAnalyticsOverview).
- * Same golden rule as generateGreeting: Gemini phrases, it never
+ * Same golden rule as generateGreeting: the AI phrases, it never
  * computes. Cached per-tenant per-range per-day for ~30 min; `refresh`
  * skips reading the cache but still refills it, so the next normal
  * load stays fast.
@@ -425,7 +513,7 @@ text, no quotes, no markdown.`;
 /**
  * Generates a short low-stock alert message narrating an ALREADY
  * DECIDED list of low/out items (see stockService.summarize - the
- * threshold logic that produced this list is deterministic JS; Gemini
+ * threshold logic that produced this list is deterministic JS; the AI
  * only phrases it). Cached per-tenant per-day for ~30 min like the
  * other AI calls, keyed also off the item count so a genuinely new
  * alert state isn't served a stale cached sentence.
@@ -472,7 +560,7 @@ text, no quotes, no markdown, no bullet points.`;
 
 /**
  * Drafts a WhatsApp-style udhaar reminder message using the EXACT
- * code-computed balance for one customer (see udhaarService). Gemini
+ * code-computed balance for one customer (see udhaarService). The AI
  * only phrases it politely - it never sees or infers a different
  * number than what's passed in. Not cached (each draft can be tweaked
  * by re-clicking "AI Reminder" without waiting on a stale TTL).
@@ -507,7 +595,7 @@ const ALERT_TYPE_HINTS = {
 /**
  * Phrases an ALREADY-DECIDED alert (see alertService - the threshold
  * logic that decided something is worth alerting on is deterministic
- * JS; Gemini only turns the decided type/title/context into a short,
+ * JS; the AI only turns the decided type/title/context into a short,
  * friendly message). Not cached - alertService already guarantees at
  * most one alert per tenant/type/day (see Alert model's unique index),
  * so there's nothing to re-fetch here.
